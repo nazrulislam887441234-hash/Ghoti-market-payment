@@ -31,28 +31,48 @@ function firestoreUrl(env, path) {
   return `https://firestore.googleapis.com/v1/projects/${env.PROJECT_ID}/databases/(default)/documents/${path}`;
 }
 
+// ✅ FIX 1 - CORS
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
+function json(data, status = 200) {
+  return Response.json(data, { status, headers: corsHeaders });
+}
+
 export default {
   async fetch(request, env) {
     try {
       const url = new URL(request.url);
 
+      // ✅ FIX 2 - OPTIONS এর উত্তর
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+
+      // ✅ টেস্ট - pay.ghotimarket.com খুললে এইটা দেখাইবো
+      if (url.pathname === "/" && request.method === "GET") {
+        return json({ success: true, message: "Worker চলতেছে বস ✅" });
+      }
+
       // ========== 1. লিংক বানানো: POST /create-payment ==========
       if (url.pathname === "/create-payment" && request.method === "POST") {
-        const body = await request.json();
+        const body = await request.json().catch(() => ({}));
         const orderCode = body.orderCode;
-        if (!orderCode) return Response.json(false);
+        if (!orderCode) return json({ success: false, error: "orderCode নাই" }, 400);
 
         const token = await getToken(env);
         const headers = { Authorization: `Bearer ${token}` };
 
-        // takas/djdkdnd থেকে amount পড়ো
+        // takas/{orderCode} থেকে amount পড়ো
         const takasRes = await fetch(firestoreUrl(env, `takas/${orderCode}`), { headers });
-        if (!takasRes.ok) return Response.json(false);
+        if (!takasRes.ok) return json({ success: false, error: "takas/" + orderCode + " পাইলাম না" }, 404);
         const takasData = await takasRes.json();
         const amount = takasData.fields?.amount?.integerValue || takasData.fields?.amount?.doubleValue;
-        if (!amount) return Response.json(false);
+        if (!amount) return json({ success: false, error: "amount নাই" }, 400);
 
-        // ✅ আসল নিয়ম: Ekhoni-রে এইভাবে ফোন করো
+        // ✅ Ekhoni-রে ফোন করো
         const ekhoniRes = await fetch(`https://source.ekhonidigital.com/api/payment/create`, {
           method: "POST",
           headers: {
@@ -68,21 +88,22 @@ export default {
             cancel_url: `https://ghotimarket.com/payment-cancel?orderCode=${orderCode}`
           })
         });
-        const ekhoniData = await ekhoniRes.json();
-        // ✅ আসল ফেরত: payment_url
-        if (!ekhoniData.payment_url) return Response.json({ success: false, error: ekhoniData });
+        const ekhoniData = await ekhoniRes.json().catch(() => ({}));
+        if (!ekhoniData.payment_url) return json({ success: false, error: ekhoniData });
 
-        return Response.json({ success: true, paymentLink: ekhoniData.payment_url });
+        return json({ success: true, paymentLink: ekhoniData.payment_url });
       }
 
-      // ========== 2. পেমেন্ট পাইলে: GET /callback?orderCode=xxx&transactionId=xxx ==========
-      // Ekhoni webhook মারবো, তারপর আমরা verify করমু
+      // ========== 2. পেমেন্ট পাইলে: /callback ==========
       if (url.pathname === "/callback") {
         const orderCode = url.searchParams.get("orderCode");
-        const transactionId = url.searchParams.get("transactionId") || (await request.json().catch(()=>({}))).transactionId;
-        if (!orderCode || !transactionId) return Response.json(false);
+        let transactionId = url.searchParams.get("transactionId") || url.searchParams.get("transaction_id");
+        if (!transactionId && request.method === "POST") {
+          const b = await request.json().catch(() => ({}));
+          transactionId = b.transactionId || b.transaction_id || b.trxId;
+        }
+        if (!orderCode || !transactionId) return json({ success: false, error: "orderCode / transactionId নাই" }, 400);
 
-        // ✅ আসল নিয়ম: verify করো
         const verifyRes = await fetch(`https://source.ekhonidigital.com/api/payment/verify`, {
           method: "POST",
           headers: {
@@ -91,14 +112,13 @@ export default {
           },
           body: JSON.stringify({ transaction_id: transactionId })
         });
-        const verifyData = await verifyRes.json();
-        if (verifyData.status !== "COMPLETED") return Response.json(false);
+        const verifyData = await verifyRes.json().catch(() => ({}));
+        if (verifyData.status !== "COMPLETED") return json({ success: false, error: verifyData });
 
         const token = await getToken(env);
         const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
         const amount = verifyData.amount;
 
-        // payment কালেকশনে ডকুমেন্ট বানাও - ID = Transaction ID
         await fetch(firestoreUrl(env, `payment/${transactionId}`), {
           method: "PATCH", headers,
           body: JSON.stringify({
@@ -112,7 +132,6 @@ export default {
           })
         });
 
-        // orders/djdkdnd আপডেট করো
         await fetch(firestoreUrl(env, `orders/${orderCode}`), {
           method: "PATCH", headers,
           body: JSON.stringify({
@@ -124,18 +143,19 @@ export default {
           })
         });
 
-        return Response.json(true);
+        return json({ success: true });
       }
 
       // ========== 3. টেস্ট ==========
       if (url.pathname.startsWith("/pay/")) {
         const orderCode = url.pathname.split("/").pop();
-        return Response.json({ orderCode, message: "Link ঠিক আছে বস" });
+        return json({ orderCode, message: "Link ঠিক আছে বস" });
       }
 
-      return Response.json(false);
+      return json({ success: false, error: "Route পাইলাম না" }, 404);
     } catch (e) {
-      return Response.json(false);
+      // ✅ FIX 3 - এখন ভুলটা লুকাইবো না, দেখাইবো
+      return json({ success: false, error: e.message }, 500);
     }
   }
 };
