@@ -63,9 +63,9 @@ export default {
             cus_name: orderCode,
             cus_email: orderCode + "@amrshop.com",
             amount: Number(amount),
-            webhook_url: `https://amr-payment-worker.tomar-subdomain.workers.dev/callback?orderCode=${orderCode}`,
-            success_url: `https://amr-payment-worker.tomar-subdomain.workers.dev/success?orderCode=${orderCode}`,
-            cancel_url: `https://amr-payment-worker.tomar-subdomain.workers.dev/cancel?orderCode=${orderCode}`
+            webhook_url: `https://pay.ghotimarket.com/callback?orderCode=${orderCode}`,
+            success_url: `https://ghotimarket.com/payment-success?orderCode=${orderCode}`,
+            cancel_url: `https://ghotimarket.com/payment-cancel?orderCode=${orderCode}`
           })
         });
         const ekhoniData = await ekhoniRes.json();
